@@ -1170,9 +1170,9 @@ tests = do
         secondResolver <- newResolver
         void (firstResolver state)
         void (secondResolver state)
-        Concurrent.threadDelay 1_500_000
+        Concurrent.threadDelay 5_500_000
         requests <- infoRequests stub
-        assertEqual "one poll per resolver" 2 (length requests)
+        assertEqual "one initial check and one retry per resolver" 4 (length requests)
     , -- INVENTORY: discovery.1.3
       "non-loopback state is unchanged" ~: do
         base <- baseState
@@ -1211,23 +1211,20 @@ tests = do
             ]
         afterA <- resolverA combined
         assertEqual "the first map rewrites its own host" (Just (sourceHost "a.example.org")) (hostOf (MkCacheId 0) afterA)
-        assertEqual "the second host is untouched" (Just (loopbackHost stubB.stubPort)) (hostOf (MkCacheId 1) afterA)
+        assertEqual "a host seen for the first time is fetched" (Just (sourceHost "b.example.org")) (hostOf (MkCacheId 1) afterA)
         afterB <- resolverB afterA
         assertEqual "the second map rewrites its own host" (Just (sourceHost "b.example.org")) (hostOf (MkCacheId 1) afterB)
         assertEqual "the first rewrite survives" (Just (sourceHost "a.example.org")) (hostOf (MkCacheId 0) afterB)
     , -- discovery.2 Poller bookkeeping state
 
       -- INVENTORY: discovery.2.1
-      "the first frame records a poller and applies no map" ~: withStub 500_000 \stub -> do
+      "the first resolve fetches the map and rewrites the host" ~: withStub 0 \stub -> do
         stub.stubSetInfoBody proxyInfo
         stub.stubSetSourcesBody (sourceLine hashPart "https://cache.nixos.org")
         state <- stateWithDownloads [(loopbackHost stub.stubPort, hashPart)]
         resolver <- newResolver
         resolved <- resolver state
-        assertEqual "the first frame keeps the proxy host" (Just (loopbackHost stub.stubPort)) (hostOf (MkCacheId 0) resolved)
-        Concurrent.threadDelay 1_200_000
-        requests <- infoRequests stub
-        assertEqual "exactly one info GET" 1 (length requests)
+        assertEqual "the first resolve rewrites the host" (Just (sourceHost "cache.nixos.org")) (hostOf (MkCacheId 0) resolved)
     , -- INVENTORY: discovery.2.2
       "a host that leaves the state is not polled again" ~: withStub 0 \stub -> do
         stub.stubSetInfoBody "hello\n"
@@ -1239,9 +1236,9 @@ tests = do
         void (resolver empty)
         Concurrent.threadDelay 200_000
         void (resolver state)
-        Concurrent.threadDelay 1_000_000
+        Concurrent.threadDelay 5_200_000
         requests <- infoRequests stub
-        assertEqual "one info GET" 1 (length requests)
+        assertEqual "two info GETs" 2 (length requests)
     , -- INVENTORY: discovery.2.3
       "maps for two hosts apply on the next frame" ~: withStub 0 \stubA -> withStub 0 \stubB -> do
         stubA.stubSetInfoBody proxyInfo
@@ -1273,11 +1270,11 @@ tests = do
         resolver <- newResolver
         void (Concurrent.forkIO (repeatResolve 20 resolver stateA))
         void (Concurrent.forkIO (repeatResolve 20 resolver stateB))
-        Concurrent.threadDelay 1_500_000
+        Concurrent.threadDelay 5_500_000
         requestsA <- infoRequests stubA
         requestsB <- infoRequests stubB
-        assertEqual "one poller for the first host" 1 (length requestsA)
-        assertEqual "one poller for the second host" 1 (length requestsB)
+        assertEqual "one initial check and one retry for the first host" 2 (length requestsA)
+        assertEqual "one initial check and one retry for the second host" 2 (length requestsB)
     , -- discovery.3 One poller per newly seen loopback download host
 
       -- INVENTORY: discovery.3.1
@@ -1335,14 +1332,13 @@ tests = do
         requests <- infoRequests stub
         assertEqual "one info GET" 1 (length requests)
     , -- INVENTORY: discovery.3.6
-      "resolve returns before the poll completes" ~: withStub 2_000_000 \stub -> do
+      "resolve fetches the map before returning" ~: withStub 0 \stub -> do
+        stub.stubSetInfoBody proxyInfo
+        stub.stubSetSourcesBody (sourceLine hashPart "https://cache.nixos.org")
         state <- stateWithDownloads [(loopbackHost stub.stubPort, hashPart)]
         resolver <- newResolver
-        started <- Clock.getMonotonicTime
-        void (resolver state)
-        finished <- Clock.getMonotonicTime
-        assertBool "resolve returns before the delayed answer" (finished - started < 1.0)
-        waitForRequestCount stub 1
+        resolved <- resolver state
+        assertEqual "the first resolve has the map" (Just (sourceHost "cache.nixos.org")) (hostOf (MkCacheId 0) resolved)
     , -- INVENTORY: discovery.3.7
       "a host that leaves the state keeps its poller" ~: withStub 0 \stub -> do
         stub.stubSetInfoBody proxyInfo
@@ -1565,13 +1561,10 @@ tests = do
         stub.stubSetSourcesBody (sourceLine firstHash "https://cache.nixos.org")
         state <- stateWithDownloads [(loopbackHost stub.stubPort, firstHash)]
         resolver <- newResolver
-        unresolved <- resolver state
-        assertEqual "the first frame has no map yet" (Just (loopbackHost stub.stubPort)) (hostOf (MkCacheId 0) unresolved)
-        Concurrent.threadDelay 1_600_000
         mapped <- resolver state
-        assertEqual "the earlier 200 answers stored the map" (Just (sourceHost "cache.nixos.org")) (hostOf (MkCacheId 0) mapped)
+        assertEqual "the first resolve fetches the map" (Just (sourceHost "cache.nixos.org")) (hostOf (MkCacheId 0) mapped)
         stub.stubSetSourcesStatus 500
-        Concurrent.threadDelay 1_400_000
+        Concurrent.threadDelay 2_500_000
         afterFailure <- resolver state
         assertEqual "the empty 500 body replaces the map" (Just (loopbackHost stub.stubPort)) (hostOf (MkCacheId 0) afterFailure)
         requests <- infoRequests stub
