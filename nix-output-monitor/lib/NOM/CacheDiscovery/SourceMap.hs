@@ -15,6 +15,9 @@ import Relude
 
 type SourceMap = Map Text Text
 
+unknownSource :: Host WithContext
+unknownSource = Host Nothing Nothing "nix-cache-discovery"
+
 parseSourceMap :: ByteString -> SourceMap
 parseSourceMap = Map.fromList . mapMaybe parseLine . Text.lines . decodeUtf8
  where
@@ -46,13 +49,11 @@ isLoopbackHost :: Text -> Bool
 isLoopbackHost hostName = any (`Text.isPrefixOf` hostName) ["127.", "localhost", "[::1]", "::1"]
 
 rewriteState :: SourceMap -> NOMState -> NOMState
-rewriteState sources nomState
-  | Map.null sources = nomState
-  | otherwise =
-      nomState
-        { fullSummary = rewriteSummary sources nomState.storePathInfos nomState.fullSummary
-        , derivationInfos = fmap rewriteDerivation nomState.derivationInfos
-        }
+rewriteState sources nomState =
+  nomState
+    { fullSummary = rewriteSummary sources nomState.storePathInfos nomState.fullSummary
+    , derivationInfos = fmap rewriteDerivation nomState.derivationInfos
+    }
  where
   rewriteDerivation derivationInfo =
     derivationInfo{dependencySummary = rewriteSummary sources nomState.storePathInfos derivationInfo.dependencySummary}
@@ -70,9 +71,11 @@ rewriteTransferMap sources storePaths = storePathMapFromList . fmap rewrite . CM
   rewrite (pathId, transferInfo) = (pathId, setHost (resolveHost pathId transferInfo.host) transferInfo)
   resolveHost pathId oldHost
     | isProxyHost oldHost
-    , Just storePathInfo <- CMap.lookup pathId storePaths
-    , Just source <- Map.lookup storePathInfo.name.hash sources =
-        parseHost source
+    , Just storePathInfo <- CMap.lookup pathId storePaths =
+        maybe
+          unknownSource
+          parseHost
+          (Map.lookup storePathInfo.name.hash sources)
     | otherwise = oldHost
 
 isProxyHost :: Host WithContext -> Bool

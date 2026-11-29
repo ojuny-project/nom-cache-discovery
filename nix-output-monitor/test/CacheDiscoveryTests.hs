@@ -59,7 +59,7 @@ hashPart :: Text
 hashPart = "0123456789abcdef0123456789abcdef"
 
 source :: Text
-source = "https://cache.nixos.org"
+source = "cache.nixos.org"
 
 firstHash :: Text
 firstHash = Text.replicate 32 "a"
@@ -80,7 +80,10 @@ sourceLine :: Text -> Text -> ByteString
 sourceLine hashText url = encodeUtf8 (hashText <> " " <> url <> "\n")
 
 sourceHost :: Text -> Host WithContext
-sourceHost = Host (Just "https") Nothing
+sourceHost = Host Nothing Nothing
+
+unknownSource :: Host WithContext
+unknownSource = Host Nothing Nothing "nix-cache-discovery"
 
 baseState :: IO NOMState
 baseState = initialStateFromBuildPlatform (Just "x86_64-linux")
@@ -629,7 +632,7 @@ tests = do
         let rewritten = rewriteState (Map.singleton hashPart source) nomState
         assertEqual
           "source host replaces the proxy host"
-          (Just (Host (Just "https") Nothing "cache.nixos.org"))
+          (Just (sourceHost "cache.nixos.org"))
           (fmap (.host) (CMap.lookup (MkCacheId 0) rewritten.fullSummary.runningDownloads))
     , -- INVENTORY: sourcemap.1.2
       "a 31-character hash line is skipped" ~: do
@@ -650,17 +653,17 @@ tests = do
     , -- INVENTORY: sourcemap.1.6
       "blank and junk lines are skipped around valid lines" ~: do
         let input =
-              sourceLine firstHash "https://a.example.org"
+              sourceLine firstHash "a.example.org"
                 <> "\nnot a source line\n"
-                <> sourceLine secondHash "https://b.example.org"
+                <> sourceLine secondHash "b.example.org"
         assertEqual
           "two entries are kept"
-          (Map.fromList [(firstHash, "https://a.example.org"), (secondHash, "https://b.example.org")])
+          (Map.fromList [(firstHash, "a.example.org"), (secondHash, "b.example.org")])
           (parseSourceMap input)
     , -- INVENTORY: sourcemap.1.7
       "the last duplicate hash line wins" ~: do
-        let input = sourceLine hashPart "https://old.example.org" <> sourceLine hashPart "https://new.example.org"
-        assertEqual "the new URL wins" (Map.singleton hashPart "https://new.example.org") (parseSourceMap input)
+        let input = sourceLine hashPart "old.example.org" <> sourceLine hashPart "new.example.org"
+        assertEqual "the new URL wins" (Map.singleton hashPart "new.example.org") (parseSourceMap input)
     , -- INVENTORY: sourcemap.1.8
       "a final line without a newline is parsed" ~: do
         let input = encodeUtf8 (hashPart <> " " <> source)
@@ -750,10 +753,10 @@ tests = do
           (Just (sourceHost "cache.nixos.org"))
           (derivationDownloadHost (MkCacheId 2) (MkCacheId 1) rewritten)
     , -- INVENTORY: sourcemap.3.5
-      "an empty source map returns the state unchanged" ~: do
+      "an empty source map marks the source unknown" ~: do
         base <- baseState
         let state = addRunning (loopbackHost 5055) hashPart base
-        assertEqual "the state is unchanged" state (rewriteState Map.empty state)
+        assertEqual "the source is unknown" (Just unknownSource) (hostOf (MkCacheId 0) (rewriteState Map.empty state))
     , -- INVENTORY: sourcemap.3.6
       "a download with no store path info keeps its host" ~: do
         base <- baseState
@@ -814,11 +817,11 @@ tests = do
         assertEqual "completed builds are unchanged" state.fullSummary.completedBuilds rewritten.fullSummary.completedBuilds
         assertEqual "failed builds are unchanged" state.fullSummary.failedBuilds rewritten.fullSummary.failedBuilds
     , -- INVENTORY: sourcemap.5.2
-      "a path without a source entry keeps its host" ~: do
+      "a path without a source entry is marked unknown" ~: do
         base <- baseState
         let state = addRunning (loopbackHost 5055) hashPart base
             rewritten = rewriteState (Map.singleton secondHash source) state
-        assertEqual "the host is kept" (Just (loopbackHost 5055)) (hostOf (MkCacheId 0) rewritten)
+        assertEqual "the source is unknown" (Just unknownSource) (hostOf (MkCacheId 0) rewritten)
     , -- INVENTORY: sourcemap.5.3
       "a non-proxy host is left alone even with a source entry" ~: do
         base <- baseState
@@ -832,7 +835,7 @@ tests = do
             correct = rewriteState (Map.singleton hashPart source) state
             wrong = rewriteState (Map.singleton "ffffffffffffffffffffffffffffffff" source) state
         assertEqual "the hash part finds the entry" (Just (sourceHost "cache.nixos.org")) (hostOf (MkCacheId 0) correct)
-        assertEqual "a wrong key keeps the host" (Just (loopbackHost 5055)) (hostOf (MkCacheId 0) wrong)
+        assertEqual "a wrong key marks the source unknown" (Just unknownSource) (hostOf (MkCacheId 0) wrong)
     , -- INVENTORY: sourcemap.5.5
       "a source entry without a protocol has no protocol" ~: do
         base <- baseState
@@ -1170,9 +1173,9 @@ tests = do
         secondResolver <- newResolver
         void (firstResolver state)
         void (secondResolver state)
-        Concurrent.threadDelay 5_500_000
+        Concurrent.threadDelay 1_500_000
         requests <- infoRequests stub
-        assertEqual "one initial check and one retry per resolver" 4 (length requests)
+        assertEqual "one poll per resolver" 2 (length requests)
     , -- INVENTORY: discovery.1.3
       "non-loopback state is unchanged" ~: do
         base <- baseState
@@ -1192,9 +1195,9 @@ tests = do
     , -- INVENTORY: discovery.1.5
       "separate resolvers keep separate source maps" ~: withStub 0 \stubA -> withStub 300_000 \stubB -> do
         stubA.stubSetInfoBody proxyInfo
-        stubA.stubSetSourcesBody (sourceLine firstHash "https://a.example.org")
+        stubA.stubSetSourcesBody (sourceLine firstHash "a.example.org")
         stubB.stubSetInfoBody proxyInfo
-        stubB.stubSetSourcesBody (sourceLine secondHash "https://b.example.org")
+        stubB.stubSetSourcesBody (sourceLine secondHash "b.example.org")
         resolverA <- newResolver
         resolverB <- newResolver
         firstOnly <- stateWithDownloads [(loopbackHost stubA.stubPort, firstHash)]
@@ -1209,22 +1212,31 @@ tests = do
             [ (loopbackHost stubA.stubPort, firstHash)
             , (loopbackHost stubB.stubPort, secondHash)
             ]
-        afterA <- resolverA combined
+        afterA <-
+          awaitHosts
+            resolverA
+            combined
+            [ (MkCacheId 0, sourceHost "a.example.org")
+            , (MkCacheId 1, sourceHost "b.example.org")
+            ]
         assertEqual "the first map rewrites its own host" (Just (sourceHost "a.example.org")) (hostOf (MkCacheId 0) afterA)
-        assertEqual "a host seen for the first time is fetched" (Just (sourceHost "b.example.org")) (hostOf (MkCacheId 1) afterA)
+        assertEqual "the second host is fetched by this resolver" (Just (sourceHost "b.example.org")) (hostOf (MkCacheId 1) afterA)
         afterB <- resolverB afterA
         assertEqual "the second map rewrites its own host" (Just (sourceHost "b.example.org")) (hostOf (MkCacheId 1) afterB)
         assertEqual "the first rewrite survives" (Just (sourceHost "a.example.org")) (hostOf (MkCacheId 0) afterB)
     , -- discovery.2 Poller bookkeeping state
 
       -- INVENTORY: discovery.2.1
-      "the first resolve fetches the map and rewrites the host" ~: withStub 0 \stub -> do
+      "the first frame records a poller and marks the source unknown" ~: withStub 500_000 \stub -> do
         stub.stubSetInfoBody proxyInfo
-        stub.stubSetSourcesBody (sourceLine hashPart "https://cache.nixos.org")
+        stub.stubSetSourcesBody (sourceLine hashPart "cache.nixos.org")
         state <- stateWithDownloads [(loopbackHost stub.stubPort, hashPart)]
         resolver <- newResolver
         resolved <- resolver state
-        assertEqual "the first resolve rewrites the host" (Just (sourceHost "cache.nixos.org")) (hostOf (MkCacheId 0) resolved)
+        assertEqual "the first frame has no map yet" (Just unknownSource) (hostOf (MkCacheId 0) resolved)
+        Concurrent.threadDelay 1_200_000
+        requests <- infoRequests stub
+        assertEqual "exactly one info GET" 1 (length requests)
     , -- INVENTORY: discovery.2.2
       "a host that leaves the state is not polled again" ~: withStub 0 \stub -> do
         stub.stubSetInfoBody "hello\n"
@@ -1236,15 +1248,15 @@ tests = do
         void (resolver empty)
         Concurrent.threadDelay 200_000
         void (resolver state)
-        Concurrent.threadDelay 5_200_000
+        Concurrent.threadDelay 1_000_000
         requests <- infoRequests stub
-        assertEqual "two info GETs" 2 (length requests)
+        assertEqual "one info GET" 1 (length requests)
     , -- INVENTORY: discovery.2.3
       "maps for two hosts apply on the next frame" ~: withStub 0 \stubA -> withStub 0 \stubB -> do
         stubA.stubSetInfoBody proxyInfo
-        stubA.stubSetSourcesBody (sourceLine firstHash "https://a.example.org")
+        stubA.stubSetSourcesBody (sourceLine firstHash "a.example.org")
         stubB.stubSetInfoBody proxyInfo
-        stubB.stubSetSourcesBody (sourceLine secondHash "https://b.example.org")
+        stubB.stubSetSourcesBody (sourceLine secondHash "b.example.org")
         state <-
           stateWithDownloads
             [ (loopbackHost stubA.stubPort, firstHash)
@@ -1270,11 +1282,11 @@ tests = do
         resolver <- newResolver
         void (Concurrent.forkIO (repeatResolve 20 resolver stateA))
         void (Concurrent.forkIO (repeatResolve 20 resolver stateB))
-        Concurrent.threadDelay 5_500_000
+        Concurrent.threadDelay 1_500_000
         requestsA <- infoRequests stubA
         requestsB <- infoRequests stubB
-        assertEqual "one initial check and one retry for the first host" 2 (length requestsA)
-        assertEqual "one initial check and one retry for the second host" 2 (length requestsB)
+        assertEqual "one poller for the first host" 1 (length requestsA)
+        assertEqual "one poller for the second host" 1 (length requestsB)
     , -- discovery.3 One poller per newly seen loopback download host
 
       -- INVENTORY: discovery.3.1
@@ -1332,17 +1344,18 @@ tests = do
         requests <- infoRequests stub
         assertEqual "one info GET" 1 (length requests)
     , -- INVENTORY: discovery.3.6
-      "resolve fetches the map before returning" ~: withStub 0 \stub -> do
-        stub.stubSetInfoBody proxyInfo
-        stub.stubSetSourcesBody (sourceLine hashPart "https://cache.nixos.org")
+      "resolve returns before the poll completes" ~: withStub 2_000_000 \stub -> do
         state <- stateWithDownloads [(loopbackHost stub.stubPort, hashPart)]
         resolver <- newResolver
-        resolved <- resolver state
-        assertEqual "the first resolve has the map" (Just (sourceHost "cache.nixos.org")) (hostOf (MkCacheId 0) resolved)
+        started <- Clock.getMonotonicTime
+        void (resolver state)
+        finished <- Clock.getMonotonicTime
+        assertBool "resolve returns before the delayed answer" (finished - started < 1.0)
+        waitForRequestCount stub 1
     , -- INVENTORY: discovery.3.7
       "a host that leaves the state keeps its poller" ~: withStub 0 \stub -> do
         stub.stubSetInfoBody proxyInfo
-        stub.stubSetSourcesBody (sourceLine hashPart "https://cache.nixos.org")
+        stub.stubSetSourcesBody (sourceLine hashPart "cache.nixos.org")
         state <- stateWithDownloads [(loopbackHost stub.stubPort, hashPart)]
         empty <- baseState
         resolver <- newResolver
@@ -1359,17 +1372,17 @@ tests = do
     , -- discovery.4 Resolved source maps applied to the NOM state each frame
 
       -- INVENTORY: discovery.4.1
-      "no stored map leaves the state unchanged" ~: do
+      "no stored map marks the source unknown" ~: do
         port <- closedPort
         base <- baseState
         let state = addRunning (loopbackHost port) hashPart base
         resolver <- newResolver
         resolved <- resolver state
-        assertEqual "state is unchanged" state resolved
+        assertEqual "the source is unknown" (Just unknownSource) (hostOf (MkCacheId 0) resolved)
     , -- INVENTORY: discovery.4.2
       "a stored map rewrites a download from a later frame" ~: withStub 0 \stub -> do
         stub.stubSetInfoBody proxyInfo
-        stub.stubSetSourcesBody (sourceLine firstHash "https://cache.nixos.org")
+        stub.stubSetSourcesBody (sourceLine firstHash "cache.nixos.org")
         base <- baseState
         let earlier = addRunning (loopbackHost stub.stubPort) secondHash base
             later = addRunning (loopbackHost stub.stubPort) firstHash base
@@ -1380,7 +1393,7 @@ tests = do
     , -- INVENTORY: discovery.4.3
       "a map stored for one host applies to another host" ~: withStub 0 \stubA -> withStub 0 \stubB -> do
         stubA.stubSetInfoBody proxyInfo
-        stubA.stubSetSourcesBody (sourceLine firstHash "https://a.example.org")
+        stubA.stubSetSourcesBody (sourceLine firstHash "a.example.org")
         stubB.stubSetInfoBody proxyInfo
         base <- baseState
         let earlier = addRunning (loopbackHost stubA.stubPort) firstHash base
@@ -1392,7 +1405,7 @@ tests = do
     , -- INVENTORY: discovery.4.4
       "downloads are rewritten by their own path hashes" ~: withStub 0 \stub -> do
         stub.stubSetInfoBody proxyInfo
-        stub.stubSetSourcesBody (sourceLine firstHash "https://cache.nixos.org")
+        stub.stubSetSourcesBody (sourceLine firstHash "cache.nixos.org")
         state <-
           stateWithDownloads
             [ (loopbackHost stub.stubPort, firstHash)
@@ -1402,11 +1415,11 @@ tests = do
         void (resolver state)
         resolved <- awaitHosts resolver state [(MkCacheId 0, sourceHost "cache.nixos.org")]
         assertEqual "the mapped download is rewritten" (Just (sourceHost "cache.nixos.org")) (hostOf (MkCacheId 0) resolved)
-        assertEqual "the other download keeps the proxy host" (Just (loopbackHost stub.stubPort)) (hostOf (MkCacheId 1) resolved)
+        assertEqual "the other download is marked unknown" (Just unknownSource) (hostOf (MkCacheId 1) resolved)
     , -- INVENTORY: discovery.4.5
       "an empty map does not clear another host's map" ~: withStub 0 \stubA -> withStub 0 \stubB -> do
         stubA.stubSetInfoBody proxyInfo
-        stubA.stubSetSourcesBody (sourceLine firstHash "https://a.example.org")
+        stubA.stubSetSourcesBody (sourceLine firstHash "a.example.org")
         stubB.stubSetInfoBody proxyInfo
         state <-
           stateWithDownloads
@@ -1421,13 +1434,13 @@ tests = do
         Concurrent.threadDelay 300_000
         resolved <- resolver state
         assertEqual "the first host is still rewritten" (Just (sourceHost "a.example.org")) (hostOf (MkCacheId 0) resolved)
-        assertEqual "the second host keeps its proxy" (Just (loopbackHost stubB.stubPort)) (hostOf (MkCacheId 1) resolved)
+        assertEqual "the second host is marked unknown" (Just unknownSource) (hostOf (MkCacheId 1) resolved)
     , -- INVENTORY: discovery.4.6
       "the map for the smaller base URL wins" ~: withStub 0 \stubA -> withStub 0 \stubB -> do
         stubA.stubSetInfoBody proxyInfo
-        stubA.stubSetSourcesBody (sourceLine firstHash "https://a.example.org")
+        stubA.stubSetSourcesBody (sourceLine firstHash "a.example.org")
         stubB.stubSetInfoBody proxyInfo
-        stubB.stubSetSourcesBody (sourceLine firstHash "https://b.example.org")
+        stubB.stubSetSourcesBody (sourceLine firstHash "b.example.org")
         state <-
           stateWithDownloads
             [ (loopbackHost stubA.stubPort, firstHash)
@@ -1448,7 +1461,7 @@ tests = do
       -- INVENTORY: discovery.5.1
       "info is fetched before sources" ~: withStub 0 \stub -> do
         stub.stubSetInfoBody proxyInfo
-        stub.stubSetSourcesBody (sourceLine firstHash "https://cache.nixos.org")
+        stub.stubSetSourcesBody (sourceLine firstHash "cache.nixos.org")
         state <- stateWithDownloads [(loopbackHost stub.stubPort, hashPart)]
         resolver <- newResolver
         void (resolver state)
@@ -1458,7 +1471,7 @@ tests = do
     , -- INVENTORY: discovery.5.2
       "the sources body is applied on the following frame" ~: withStub 0 \stub -> do
         stub.stubSetInfoBody proxyInfo
-        stub.stubSetSourcesBody (sourceLine firstHash "https://cache.nixos.org")
+        stub.stubSetSourcesBody (sourceLine firstHash "cache.nixos.org")
         state <- stateWithDownloads [(loopbackHost stub.stubPort, firstHash)]
         resolver <- newResolver
         void (resolver state)
@@ -1473,25 +1486,25 @@ tests = do
         waitForRequestCount stub 2
         Concurrent.threadDelay 300_000
         resolved <- resolver state
-        assertEqual "the host is untouched" (Just (loopbackHost stub.stubPort)) (hostOf (MkCacheId 0) resolved)
+        assertEqual "the source is unknown" (Just unknownSource) (hostOf (MkCacheId 0) resolved)
         requests <- sourcesRequests stub
         assertBool "a sources GET happened" (not (null requests))
     , -- INVENTORY: discovery.5.4
       "a later cycle replaces the stored map" ~: withStub 0 \stub -> do
         stub.stubSetInfoBody proxyInfo
-        stub.stubSetSourcesBody (sourceLine firstHash "https://a.example.org")
+        stub.stubSetSourcesBody (sourceLine firstHash "a.example.org")
         state <- stateWithDownloads [(loopbackHost stub.stubPort, firstHash)]
         resolver <- newResolver
         void (resolver state)
         Concurrent.threadDelay 1_200_000
-        stub.stubSetSourcesBody (sourceLine firstHash "https://b.example.org")
+        stub.stubSetSourcesBody (sourceLine firstHash "b.example.org")
         Concurrent.threadDelay 1_500_000
         resolved <- resolver state
         assertEqual "the new map replaces the old one" (Just (sourceHost "b.example.org")) (hostOf (MkCacheId 0) resolved)
     , -- INVENTORY: discovery.5.5
       "a successful cycle repeats after one second" ~: withStub 0 \stub -> do
         stub.stubSetInfoBody proxyInfo
-        stub.stubSetSourcesBody (sourceLine firstHash "https://cache.nixos.org")
+        stub.stubSetSourcesBody (sourceLine firstHash "cache.nixos.org")
         state <- stateWithDownloads [(loopbackHost stub.stubPort, hashPart)]
         resolver <- newResolver
         void (resolver state)
@@ -1505,9 +1518,9 @@ tests = do
     , -- INVENTORY: discovery.5.6
       "maps are keyed by base URL" ~: withStub 0 \stubA -> withStub 0 \stubB -> do
         stubA.stubSetInfoBody proxyInfo
-        stubA.stubSetSourcesBody (sourceLine firstHash "https://a.example.org")
+        stubA.stubSetSourcesBody (sourceLine firstHash "a.example.org")
         stubB.stubSetInfoBody proxyInfo
-        stubB.stubSetSourcesBody (sourceLine secondHash "https://b.example.org")
+        stubB.stubSetSourcesBody (sourceLine secondHash "b.example.org")
         state <-
           stateWithDownloads
             [ (loopbackHost stubA.stubPort, firstHash)
@@ -1541,9 +1554,9 @@ tests = do
           "about five seconds apart"
           (case times of [earlier, later] -> later - earlier > 3.0 && later - earlier < 8.0; _ -> False)
         assertEqual "no sources GET" 0 (length sources)
-        assertEqual "the host is untouched" (Just (loopbackHost stub.stubPort)) (hostOf (MkCacheId 0) resolved)
+        assertEqual "the source is unknown" (Just unknownSource) (hostOf (MkCacheId 0) resolved)
         resolvedLater <- resolver state
-        assertEqual "the host is still untouched" (Just (loopbackHost stub.stubPort)) (hostOf (MkCacheId 0) resolvedLater)
+        assertEqual "the source is still unknown" (Just unknownSource) (hostOf (MkCacheId 0) resolvedLater)
     , -- INVENTORY: discovery.6.2
       "info without proxy markers retries without fetching sources" ~: withStub 0 \stub -> do
         stub.stubSetInfoBody "hello\n"
@@ -1558,21 +1571,24 @@ tests = do
     , -- INVENTORY: discovery.6.3
       "a sources 500 stores an empty map and info keeps refreshing" ~: withStub 100_000 \stub -> do
         stub.stubSetInfoBody proxyInfo
-        stub.stubSetSourcesBody (sourceLine firstHash "https://cache.nixos.org")
+        stub.stubSetSourcesBody (sourceLine firstHash "cache.nixos.org")
         state <- stateWithDownloads [(loopbackHost stub.stubPort, firstHash)]
         resolver <- newResolver
+        unresolved <- resolver state
+        assertEqual "the first frame has no map yet" (Just unknownSource) (hostOf (MkCacheId 0) unresolved)
+        Concurrent.threadDelay 1_600_000
         mapped <- resolver state
-        assertEqual "the first resolve fetches the map" (Just (sourceHost "cache.nixos.org")) (hostOf (MkCacheId 0) mapped)
+        assertEqual "the earlier 200 answers stored the map" (Just (sourceHost "cache.nixos.org")) (hostOf (MkCacheId 0) mapped)
         stub.stubSetSourcesStatus 500
-        Concurrent.threadDelay 2_500_000
+        Concurrent.threadDelay 1_400_000
         afterFailure <- resolver state
-        assertEqual "the empty 500 body replaces the map" (Just (loopbackHost stub.stubPort)) (hostOf (MkCacheId 0) afterFailure)
+        assertEqual "the empty 500 body marks the source unknown" (Just unknownSource) (hostOf (MkCacheId 0) afterFailure)
         requests <- infoRequests stub
         assertBool "three info GETs in three seconds" (length requests >= 3)
     , -- INVENTORY: discovery.6.4
       "a host that starts failing keeps its last good map" ~: withStub 0 \stub -> do
         stub.stubSetInfoBody proxyInfo
-        stub.stubSetSourcesBody (sourceLine firstHash "https://cache.nixos.org")
+        stub.stubSetSourcesBody (sourceLine firstHash "cache.nixos.org")
         state <- stateWithDownloads [(loopbackHost stub.stubPort, firstHash)]
         resolver <- newResolver
         void (resolver state)
@@ -1607,7 +1623,7 @@ tests = do
         let state = addRunning (loopbackHost port) hashPart base
         resolver <- newResolver
         resolved <- resolver state
-        assertEqual "state is unchanged" state resolved
+        assertEqual "the source is unknown" (Just unknownSource) (hostOf (MkCacheId 0) resolved)
     , -- INVENTORY: discovery.7.2
       "a 404 info response yields a missing body" ~: withStub 0 \stub -> do
         stub.stubSetInfoStatus 404
@@ -1619,9 +1635,9 @@ tests = do
         sources <- sourcesRequests stub
         assertEqual "two info GETs" 2 (length requests)
         assertEqual "no sources GET" 0 (length sources)
-        assertEqual "the host is untouched" (Just (loopbackHost stub.stubPort)) (hostOf (MkCacheId 0) resolved)
+        assertEqual "the source is unknown" (Just unknownSource) (hostOf (MkCacheId 0) resolved)
         resolvedLater <- resolver state
-        assertEqual "the host is still untouched" (Just (loopbackHost stub.stubPort)) (hostOf (MkCacheId 0) resolvedLater)
+        assertEqual "the source is still unknown" (Just unknownSource) (hostOf (MkCacheId 0) resolvedLater)
     , -- INVENTORY: discovery.7.3
       "a stalled response yields a missing body" ~: withStub 5_000_000 \stub -> do
         stub.stubSetInfoBody proxyInfo
@@ -1643,7 +1659,7 @@ tests = do
         let state = addRunning (Host Nothing Nothing "127.0.0.1:notaport") hashPart base
         resolver <- newResolver
         resolved <- resolver state
-        assertEqual "state is unchanged" state resolved
+        assertEqual "the source is unknown" (Just unknownSource) (hostOf (MkCacheId 0) resolved)
     , -- INVENTORY: discovery.7.5
       "an empty 200 info body yields an empty body" ~: withStub 0 \stub -> do
         state <- stateWithDownloads [(loopbackHost stub.stubPort, hashPart)]
@@ -1654,9 +1670,9 @@ tests = do
         sources <- sourcesRequests stub
         assertEqual "one info GET" 1 (length requests)
         assertEqual "no sources GET" 0 (length sources)
-        assertEqual "the host is untouched" (Just (loopbackHost stub.stubPort)) (hostOf (MkCacheId 0) resolved)
+        assertEqual "the source is unknown" (Just unknownSource) (hostOf (MkCacheId 0) resolved)
         resolvedLater <- resolver state
-        assertEqual "the host is still untouched" (Just (loopbackHost stub.stubPort)) (hostOf (MkCacheId 0) resolvedLater)
+        assertEqual "the source is still unknown" (Just unknownSource) (hostOf (MkCacheId 0) resolvedLater)
     , -- discovery.8 Poll timing constants
 
       -- INVENTORY: discovery.8.1
@@ -1676,7 +1692,7 @@ tests = do
       -- INVENTORY: protocol.1.1
       "the poller requests exactly the info path" ~: withStub 0 \stub -> do
         stub.stubSetInfoBody proxyInfo
-        stub.stubSetSourcesBody (sourceLine firstHash "https://cache.nixos.org")
+        stub.stubSetSourcesBody (sourceLine firstHash "cache.nixos.org")
         state <- stateWithDownloads [(loopbackHost stub.stubPort, hashPart)]
         resolver <- newResolver
         void (resolver state)
@@ -1710,7 +1726,7 @@ tests = do
       -- INVENTORY: protocol.2.1
       "the poller requests exactly the sources path" ~: withStub 0 \stub -> do
         stub.stubSetInfoBody proxyInfo
-        stub.stubSetSourcesBody (sourceLine firstHash "https://cache.nixos.org")
+        stub.stubSetSourcesBody (sourceLine firstHash "cache.nixos.org")
         state <- stateWithDownloads [(loopbackHost stub.stubPort, hashPart)]
         resolver <- newResolver
         void (resolver state)
@@ -1731,7 +1747,7 @@ tests = do
     , -- INVENTORY: protocol.2.3
       "the sources request carries no query string" ~: withStub 0 \stub -> do
         stub.stubSetInfoBody proxyInfo
-        stub.stubSetSourcesBody (sourceLine firstHash "https://cache.nixos.org")
+        stub.stubSetSourcesBody (sourceLine firstHash "cache.nixos.org")
         state <- stateWithDownloads [(loopbackHost stub.stubPort, hashPart)]
         resolver <- newResolver
         void (resolver state)
@@ -1744,7 +1760,7 @@ tests = do
       -- INVENTORY: protocol.3.1
       "both markers in one body are accepted" ~: withStub 0 \stub -> do
         stub.stubSetInfoBody proxyInfo
-        stub.stubSetSourcesBody (sourceLine firstHash "https://cache.nixos.org")
+        stub.stubSetSourcesBody (sourceLine firstHash "cache.nixos.org")
         state <- stateWithDownloads [(loopbackHost stub.stubPort, hashPart)]
         resolver <- newResolver
         void (resolver state)
@@ -1786,7 +1802,7 @@ tests = do
     , -- INVENTORY: protocol.3.5
       "markers split across lines are accepted" ~: withStub 0 \stub -> do
         stub.stubSetInfoBody "id=abc\nversion=1\n"
-        stub.stubSetSourcesBody (sourceLine firstHash "https://cache.nixos.org")
+        stub.stubSetSourcesBody (sourceLine firstHash "cache.nixos.org")
         state <- stateWithDownloads [(loopbackHost stub.stubPort, hashPart)]
         resolver <- newResolver
         void (resolver state)
@@ -1796,7 +1812,7 @@ tests = do
     , -- INVENTORY: protocol.3.6
       "version=10 is accepted through the version=1 prefix" ~: withStub 0 \stub -> do
         stub.stubSetInfoBody "version=10\nid=abc\n"
-        stub.stubSetSourcesBody (sourceLine firstHash "https://cache.nixos.org")
+        stub.stubSetSourcesBody (sourceLine firstHash "cache.nixos.org")
         state <- stateWithDownloads [(loopbackHost stub.stubPort, hashPart)]
         resolver <- newResolver
         void (resolver state)

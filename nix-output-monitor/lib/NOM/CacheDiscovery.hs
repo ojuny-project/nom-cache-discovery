@@ -53,33 +53,23 @@ resolveWith manager pollState nomState = do
     unless (Set.null newOnes) do
       STM.modifyTVar' pollState \old -> old{startedPollers = old.startedPollers <> newOnes}
     pure newOnes
-  forM_ (Set.toList newPollers) \base -> do
-    initial <- fetchSourceMap manager base
-    forM_ initial \sourceMap ->
-      STM.atomically $ STM.modifyTVar' pollState \old ->
-        old{sourceMaps = Map.insert base sourceMap old.sourceMaps}
-    void $ Concurrent.forkIO (pollLoop manager pollState base initial)
+  forM_ (Set.toList newPollers) \base -> void $ Concurrent.forkIO (pollLoop manager pollState base)
   current <- STM.atomically (STM.readTVar pollState)
   let sources = Map.unions (Map.elems current.sourceMaps)
-  pure (if Map.null sources then nomState else rewriteState sources nomState)
+  pure (rewriteState sources nomState)
 
-pollLoop :: Manager -> STM.TVar PollState -> Text -> Maybe SourceMap -> IO ()
-pollLoop manager pollState base lastSourceMap = do
-  Concurrent.threadDelay (if isJust lastSourceMap then refreshInterval else retryInterval)
-  sourceMap <- fetchSourceMap manager base
-  forM_ sourceMap \sources ->
-    STM.atomically $ STM.modifyTVar' pollState \old ->
-      old{sourceMaps = Map.insert base sources old.sourceMaps}
-  pollLoop manager pollState base sourceMap
-
-fetchSourceMap :: Manager -> Text -> IO (Maybe SourceMap)
-fetchSourceMap manager base = do
+pollLoop :: Manager -> STM.TVar PollState -> Text -> IO ()
+pollLoop manager pollState base = do
   info <- fetchBody manager (base <> infoPath)
   case info of
     Just body | isProxyInfo body -> do
       sources <- fetchBody manager (base <> sourcesPath)
-      pure (parseSourceMap <$> sources)
-    _ -> pure Nothing
+      forM_ sources \sourcesBody ->
+        STM.atomically $ STM.modifyTVar' pollState \old ->
+          old{sourceMaps = Map.insert base (parseSourceMap sourcesBody) old.sourceMaps}
+      Concurrent.threadDelay refreshInterval
+    _ -> Concurrent.threadDelay retryInterval
+  pollLoop manager pollState base
 
 isProxyInfo :: ByteString -> Bool
 isProxyInfo body =
