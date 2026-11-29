@@ -94,10 +94,10 @@ runApp = \cases
   "nom" ("copy" : args) | "--help" `elem` args -> runNixHelpCommand "nix" ("copy" : args)
   "nom" ("copy" : args) -> exitWith =<< runMonitoredCommand defaultConfig (proc "nix" ("copy" : withJSON args))
   "nom" ("shell" : args) -> do
-    exitOnFailure =<< runMonitoredCommand defaultConfig{silent = True} (proc "nix" ("shell" : withJSON (replaceCommandWithExit args)))
+    exitOnFailure =<< runMonitoredCommand defaultConfig (proc "nix" ("shell" : withJSON (replaceCommandWithExit args)))
     exitWith =<< runProcess (proc "nix" ("shell" : args))
   "nom" ("develop" : args) -> do
-    exitOnFailure =<< runMonitoredCommand defaultConfig{silent = True} (proc "nix" ("develop" : withJSON (replaceCommandWithExit args)))
+    exitOnFailure =<< runMonitoredCommand defaultConfig (proc "nix" ("develop" : withJSON (replaceCommandWithExit args)))
     exitWith =<< runProcess (proc "nix" ("develop" : args))
   "nom" ("flake" : args) | "--help" `elem` args -> runNixHelpCommand "nix" ("flake" : args)
   "nom" ("flake" : args) -> exitWith =<< runMonitoredCommand defaultConfig (proc "nix" ("flake" : withJSON args))
