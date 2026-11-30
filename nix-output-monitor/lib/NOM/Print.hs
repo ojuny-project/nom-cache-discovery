@@ -14,6 +14,7 @@ import Data.Time (NominalDiffTime, ZonedTime, defaultTimeLocale, formatTime)
 import Data.Tree (Forest, Tree (Node))
 import GHC.Records (HasField)
 import NOM.Builds (Derivation (..), FailType (..), Host (..), HostContext (..), StorePath (..), forgetProto)
+import NOM.CacheDiscovery.SourceMap (displayHost)
 import NOM.NixMessage.JSON (ActivityId (..), ActivityProgress (..))
 import NOM.Print.ProgressBar (printProgressBar)
 import NOM.Print.Table (Entry, blue, bold, cells, displayWidth, dummy, green, grey, header, label, magenta, markup, markups, prependLines, printAlignedSep, red, text, yellow)
@@ -255,8 +256,8 @@ stateToText config buildState@MkNOMState{..} = printWithSize
   buildHosts = one Localhost <> foldMap (foldMap one) [runningBuilds', completedBuilds', failedBuilds']
   hosts =
     buildHosts
-      <> foldMap (foldMap (one . (.host))) [completedUploads, completedDownloads]
-      <> foldMap (foldMap (one . (.host))) [runningUploads, runningDownloads]
+      <> foldMap (foldMap (one . displayHost . (.host))) [completedUploads, completedDownloads]
+      <> foldMap (foldMap (one . displayHost . (.host))) [runningUploads, runningDownloads]
 
   numRunningBuilds = CMap.size runningBuilds
   numCompletedBuilds = CMap.size completedBuilds
@@ -312,7 +313,7 @@ stateToText config buildState@MkNOMState{..} = printWithSize
       numRunningBuildsOnHost = action_count_for_host host runningBuilds
       doneBuilds = action_count_for_host host completedBuilds
     action_count_for_host :: (HasField "host" a (Host WithContext)) => Host WithoutContext -> CMap.CacheIdMap b a -> Int
-    action_count_for_host host = CMap.size . CMap.filter (\x -> host == forgetProto x.host)
+    action_count_for_host host = CMap.size . CMap.filter (\x -> host == forgetProto (displayHost x.host))
   host_name_widths = maximum1 $ 0 :| (Text.length . toText . forgetProto <$> toList hosts)
   host_abbrevs_widths = maximum1 $ 0 :| (Text.length <$> toList hostAbbrevs)
   host_name_cell :: Host WithoutContext -> Text
@@ -385,7 +386,9 @@ printBuilds ::
 printBuilds nomState@MkNOMState{..} hostAbbrevs limits = printBuildsWithTime
  where
   hostLabel :: Bool -> Host WithContext -> Text
-  hostLabel color host = (if color then markup magenta else id) $ fromMaybe (toText host) (Map.lookup (toText $ forgetProto host) hostAbbrevs)
+  hostLabel color host = (if color then markup magenta else id) $ fromMaybe (toText safeHost) (Map.lookup (toText $ forgetProto safeHost) hostAbbrevs)
+   where
+    safeHost = displayHost host
   printBuildsWithTime :: Double -> NonEmpty Text
   printBuildsWithTime now = (graphHeader :|) $ with_progress $ showForest $ fmap (fmap ($ now)) preparedPrintForest
   with_progress :: [(Text, Maybe Double)] -> [Text]
@@ -528,7 +531,7 @@ printBuilds nomState@MkNOMState{..} hostAbbrevs limits = printBuildsWithTime
         store_paths_in_map :: StorePathMap (TransferInfo a) -> [TransferInfo a]
         store_paths_in_map info_map = toList $ Map.mapMaybe (`CMap.lookup` info_map) drvInfo.outputs
         hosts :: [TransferInfo a] -> [Host WithContext]
-        hosts = toList . Set.fromList . fmap (.host)
+        hosts = toList . Set.fromList . fmap (displayHost . (.host))
         earliest_start :: [TransferInfo a] -> Double
         earliest_start = Unsafe.minimum . fmap (.start)
         build_sum :: [TransferInfo (Strict.Maybe Double)] -> NominalDiffTime

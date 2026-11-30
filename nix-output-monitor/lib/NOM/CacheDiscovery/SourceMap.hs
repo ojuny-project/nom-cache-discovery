@@ -1,5 +1,6 @@
 module NOM.CacheDiscovery.SourceMap (
   SourceMap,
+  displayHost,
   parseSourceMap,
   proxyCandidates,
   rewriteState,
@@ -17,6 +18,12 @@ type SourceMap = Map Text Text
 
 unknownSource :: Host WithContext
 unknownSource = Host Nothing Nothing "nix-cache-discovery"
+
+-- INVENTORY: sourcemap.0.2
+displayHost :: Host WithContext -> Host WithContext
+displayHost host
+  | isProxyHost host = unknownSource
+  | otherwise = host
 
 parseSourceMap :: ByteString -> SourceMap
 parseSourceMap = Map.fromList . mapMaybe parseLine . Text.lines . decodeUtf8

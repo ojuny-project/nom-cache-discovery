@@ -9,10 +9,11 @@ import Data.ByteString qualified as ByteString
 import Data.ByteString.Char8 qualified as ByteString8
 import Data.Char (isAlphaNum)
 import Data.Map.Strict qualified as Map
+import Data.Sequence.Strict qualified as Seq
 import Data.Set qualified as Set
 import Data.Strict qualified as Strict
 import Data.Text qualified as Text
-import Data.Time (ZonedTime)
+import Data.Time (ZonedTime, getZonedTime)
 import GHC.Clock qualified as Clock
 import NOM.Builds (Derivation (..), FailType (..), Host (..), HostContext (WithContext), StorePath (..), storePrefix)
 -- INVENTORY: package.1.2
@@ -25,7 +26,7 @@ import NOM.IO (Stream, interact, processTextStream)
 import NOM.IO.Input (NOMInput (..), UpdateResult (..))
 import NOM.IO.Input.JSON ()
 import NOM.NixMessage.JSON (ActivityId (..), NixJSONMessage)
-import NOM.Print (Config (..))
+import NOM.Print (Config (..), stateToText)
 import NOM.State (BuildFail (..), BuildInfo (..), BuildStatus (..), DependencySummary (..), DerivationId, DerivationInfo (..), NOMState (..), StorePathId, StorePathInfo (..), TransferInfo (..))
 import NOM.State.CacheId (CacheId (MkCacheId))
 import NOM.State.CacheId.Map qualified as CMap
@@ -1949,6 +1950,58 @@ tests = do
         assertBool "http-client-tls is in the shared build-depends" ("http-client-tls" `elem` sharedDependencies)
         assertBool "the suite imports the tests stanza" ("tests" `elem` suiteImports)
         assertBool "the tests stanza imports exes" ("exes" `elem` testsImports)
+    , -- render.1 The rendered status never shows the proxy address
+
+      -- INVENTORY: render.1.1
+      "an unresolved running proxy download renders the fallback label" ~: do
+        now <- getZonedTime
+        base <- baseState
+        let state = addRunning (Host (Just "http") Nothing "127.0.0.1:5055") hashPart base
+            output = stateToText testConfig state Nothing (now, 0)
+        assertBool "the fallback label is rendered" ("nix-cache-discovery" `Text.isInfixOf` output)
+        assertBool "the proxy address is never rendered" (not ("127.0.0.1" `Text.isInfixOf` output))
+    , -- INVENTORY: render.1.2
+      "an unresolved completed proxy download renders the fallback label" ~: do
+        now <- getZonedTime
+        base <- baseState
+        let state = addCompleted (loopbackHost 5055) hashPart base
+            output = stateToText testConfig state Nothing (now, 0)
+        assertBool "the fallback label is rendered" ("nix-cache-discovery" `Text.isInfixOf` output)
+        assertBool "the proxy address is never rendered" (not ("127.0.0.1" `Text.isInfixOf` output))
+    , -- INVENTORY: render.1.3
+      "a resolved download renders its source and never the proxy" ~: do
+        now <- getZonedTime
+        base <- baseState
+        let state = rewriteState (Map.singleton hashPart "cache.nixos.org") (addRunning (loopbackHost 5055) hashPart base)
+            output = stateToText testConfig state Nothing (now, 0)
+        assertBool "the source label is rendered" ("cache.nixos.org" `Text.isInfixOf` output)
+        assertBool "the proxy address is never rendered" (not ("127.0.0.1" `Text.isInfixOf` output))
+    , -- INVENTORY: render.1.4
+      "the status graph never renders an unresolved proxy download" ~: do
+        now <- getZonedTime
+        base <- baseState
+        let withDerivation = addDerivationDownload (MkCacheId 1) (loopbackHost 5055) hashPart base
+            withTransfers =
+              addCompleted
+                (sourceHost "cache.nixos.org")
+                secondHash
+                (addRunning (loopbackHost 5055) firstHash withDerivation)
+            state = withTransfers{forestRoots = Seq.fromList [MkCacheId 1]}
+            output = stateToText testConfig state Nothing (now, 0)
+        assertBool "the graph renders the fallback label" ("nix-cache-discovery" `Text.isInfixOf` output)
+        assertBool "the proxy address is never rendered" (not ("127.0.0.1" `Text.isInfixOf` output))
+    , -- INVENTORY: render.1.5
+      "localhost stays localhost" ~: do
+        now <- getZonedTime
+        base <- baseState
+        let state =
+              addRunning
+                (sourceHost "cache.nixos.org")
+                firstHash
+                (addRunning Localhost hashPart base)
+            output = stateToText testConfig state Nothing (now, 0)
+        assertBool "localhost is rendered" ("localhost" `Text.isInfixOf` output)
+        assertBool "the other source is rendered" ("cache.nixos.org" `Text.isInfixOf` output)
     ]
 
 -- INVENTORY: test.1.1
