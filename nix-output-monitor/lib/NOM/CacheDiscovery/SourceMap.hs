@@ -70,12 +70,11 @@ rewriteTransferMap sources storePaths = storePathMapFromList . fmap rewrite . CM
  where
   rewrite (pathId, transferInfo) = (pathId, setHost (resolveHost pathId transferInfo.host) transferInfo)
   resolveHost pathId oldHost
-    | isProxyHost oldHost
-    , Just storePathInfo <- CMap.lookup pathId storePaths =
+    | isProxyHost oldHost =
         maybe
           unknownSource
           parseHost
-          (Map.lookup storePathInfo.name.hash sources)
+          (CMap.lookup pathId storePaths >>= \storePathInfo -> Map.lookup storePathInfo.name.hash sources)
     | otherwise = oldHost
 
 isProxyHost :: Host WithContext -> Bool

@@ -758,13 +758,13 @@ tests = do
         let state = addRunning (loopbackHost 5055) hashPart base
         assertEqual "the source is unknown" (Just unknownSource) (hostOf (MkCacheId 0) (rewriteState Map.empty state))
     , -- INVENTORY: sourcemap.3.6
-      "a download with no store path info keeps its host" ~: do
+      "a download with no store path info is marked unknown" ~: do
         base <- baseState
         let transferInfo = MkTransferInfo (loopbackHost 5055) 0 Strict.Nothing ()
             summary = (mempty :: DependencySummary){runningDownloads = CMap.insert (MkCacheId 0) transferInfo mempty}
             state = base{fullSummary = summary}
             rewritten = rewriteState (Map.singleton hashPart source) state
-        assertEqual "the host is kept" (Just (loopbackHost 5055)) (hostOf (MkCacheId 0) rewritten)
+        assertEqual "the source is unknown" (Just unknownSource) (hostOf (MkCacheId 0) rewritten)
     , -- INVENTORY: sourcemap.3.7
       "a rewritten state keeps its builds and planned downloads" ~: do
         base <- baseState
