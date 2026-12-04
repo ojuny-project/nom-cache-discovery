@@ -201,6 +201,10 @@
             '';
           }
         );
+        hydraJobs = {
+          full = self.packages.${system}.default;
+          checks = self.checks.${system};
+        };
         devShells.default = pkgs.haskellPackages.shellFor {
           packages = _: [ packages.default ];
           buildInputs = [

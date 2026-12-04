@@ -1915,6 +1915,10 @@ tests = do
         assertEqual "no candidate" Set.empty (proxyCandidates state)
     , -- package.1 Library exposes the CacheDiscovery modules
 
+      -- INVENTORY: package.1.1
+      -- INVENTORY: package.2.1
+      -- INVENTORY: package.2.2
+      -- INVENTORY: package.3.1
       -- INVENTORY: package.1.3
       "a single consumer imports both library modules" ~: do
         void CacheDiscovery.newResolver
@@ -2004,6 +2008,10 @@ tests = do
         assertBool "the other source is rendered" ("cache.nixos.org" `Text.isInfixOf` output)
     ]
 
+-- INVENTORY: package.4.1
+-- INVENTORY: package.4.2
+-- INVENTORY: package.4.3
+-- INVENTORY: package.4.5
 -- INVENTORY: test.1.1
 main :: IO ()
 main = do

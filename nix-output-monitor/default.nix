@@ -1,4 +1,3 @@
-# INVENTORY: package.3.4
 { mkDerivation, ansi-terminal, async, attoparsec, base, bytestring
 , cassava, containers, directory, doctest-parallel, extra, filelock
 , filepath, fsnotify, hermes-json, http-client, http-client-tls
@@ -13,7 +12,6 @@ mkDerivation {
   src = ./.;
   isLibrary = true;
   isExecutable = true;
-  # INVENTORY: package.3.1
   libraryHaskellDepends = [
     ansi-terminal async attoparsec base bytestring cassava containers
     directory extra filelock filepath fsnotify hermes-json http-client
