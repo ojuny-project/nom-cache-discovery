@@ -1491,17 +1491,17 @@ tests = do
         requests <- sourcesRequests stub
         assertBool "a sources GET happened" (not (null requests))
     , -- INVENTORY: discovery.5.4
-      "a later cycle replaces the stored map" ~: withStub 0 \stub -> do
+      "a later cycle keeps the earlier attribution" ~: withStub 0 \stub -> do
         stub.stubSetInfoBody proxyInfo
         stub.stubSetSourcesBody (sourceLine firstHash "a.example.org")
         state <- stateWithDownloads [(loopbackHost stub.stubPort, firstHash)]
         resolver <- newResolver
         void (resolver state)
         Concurrent.threadDelay 1_200_000
-        stub.stubSetSourcesBody (sourceLine firstHash "b.example.org")
+        stub.stubSetSourcesBody (sourceLine secondHash "b.example.org")
         Concurrent.threadDelay 1_500_000
         resolved <- resolver state
-        assertEqual "the new map replaces the old one" (Just (sourceHost "b.example.org")) (hostOf (MkCacheId 0) resolved)
+        assertEqual "the dropped entry keeps its host" (Just (sourceHost "a.example.org")) (hostOf (MkCacheId 0) resolved)
     , -- INVENTORY: discovery.5.5
       "a successful cycle repeats after one second" ~: withStub 0 \stub -> do
         stub.stubSetInfoBody proxyInfo
@@ -1570,7 +1570,7 @@ tests = do
         assertEqual "two info GETs" 2 (length requests)
         assertEqual "no sources GET" 0 (length sources)
     , -- INVENTORY: discovery.6.3
-      "a sources 500 stores an empty map and info keeps refreshing" ~: withStub 100_000 \stub -> do
+      "a sources 500 keeps the earlier attribution and info keeps refreshing" ~: withStub 100_000 \stub -> do
         stub.stubSetInfoBody proxyInfo
         stub.stubSetSourcesBody (sourceLine firstHash "cache.nixos.org")
         state <- stateWithDownloads [(loopbackHost stub.stubPort, firstHash)]
@@ -1583,7 +1583,7 @@ tests = do
         stub.stubSetSourcesStatus 500
         Concurrent.threadDelay 1_400_000
         afterFailure <- resolver state
-        assertEqual "the empty 500 body marks the source unknown" (Just unknownSource) (hostOf (MkCacheId 0) afterFailure)
+        assertEqual "the failed sources GET does not move the source" (Just (sourceHost "cache.nixos.org")) (hostOf (MkCacheId 0) afterFailure)
         requests <- infoRequests stub
         assertBool "three info GETs in three seconds" (length requests >= 3)
     , -- INVENTORY: discovery.6.4

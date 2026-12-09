@@ -64,10 +64,15 @@ pollLoop manager pollState base = do
       sources <- fetchBody manager (base <> sourcesPath)
       forM_ sources \sourcesBody ->
         STM.atomically $ STM.modifyTVar' pollState \old ->
-          old{sourceMaps = Map.insert base (parseSourceMap sourcesBody) old.sourceMaps}
+          old{sourceMaps = Map.insert base (mergeSourceMaps (parseSourceMap sourcesBody) (Map.lookup base old.sourceMaps)) old.sourceMaps}
       Concurrent.threadDelay refreshInterval
     _ -> Concurrent.threadDelay retryInterval
   pollLoop manager pollState base
+
+-- The proxy publishes only recent sources, so a hash can drop out of the
+-- window. An attribution, once made, is kept: the earlier entry wins.
+mergeSourceMaps :: SourceMap -> Maybe SourceMap -> SourceMap
+mergeSourceMaps fresh existing = Map.union (fromMaybe mempty existing) fresh
 
 isProxyInfo :: ByteString -> Bool
 isProxyInfo body =
