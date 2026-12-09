@@ -1,3 +1,5 @@
+{-# LANGUAGE CPP #-}
+
 module NOM.StreamParser (parseStreamAttoparsec, stripANSICodes) where
 
 import Data.Attoparsec.ByteString (IResult (..), Parser, Result, parse)
@@ -67,6 +69,17 @@ unfoldNext =
     . Unfold.unfoldrM
     . mapM
 
+parseChunks ::
+  (Monad m) =>
+  Unfold.Unfold m (ByteString, ByteString) a ->
+  Stream.Stream m ByteString ->
+  Stream.Stream m a
+#if MIN_VERSION_streamly_core(0,3,0)
+parseChunks chunk_unfold = Stream.unfoldEach (Unfold.unfoldEach chunk_unfold streamANSIChunks)
+#else
+parseChunks chunk_unfold = Stream.unfoldMany (Unfold.many chunk_unfold streamANSIChunks)
+#endif
+
 parseStreamAttoparsec ::
   (Monad m) =>
   Parser update ->
@@ -75,7 +88,7 @@ parseStreamAttoparsec ::
 parseStreamAttoparsec parser =
   fmap snd
     . Stream.runStateT (pure fresh_parse_func)
-    . Stream.unfoldMany (Unfold.many (parseChunk fresh_parse_func) streamANSIChunks)
+    . parseChunks (parseChunk fresh_parse_func)
     . Stream.liftInner
  where
   fresh_parse_func = parse parser
