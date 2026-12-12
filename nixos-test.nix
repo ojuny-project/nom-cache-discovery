@@ -44,6 +44,6 @@ runNixOSTest {
     machine.execute("cp -r ${nom-test}/integration-tests .")
     machine.execute("mkdir -p test")
     machine.execute("cp -r ${./nix-output-monitor/test/integration} test/integration")
-    machine.succeed("./integration-tests 2>&1 | tee stdout.log")
+    machine.succeed("set -o pipefail; ./integration-tests 2>&1 | tee stdout.log")
   '';
 }

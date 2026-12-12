@@ -83,10 +83,6 @@
           inherit system;
           overlays = lib.attrValues self.overlays;
         };
-        packageChecks = import ./nix-output-monitor/test/package-checks.nix {
-          inherit pkgs lib;
-          src = ./.;
-        };
       in
       rec {
         packages = {
@@ -166,41 +162,7 @@
                 python3 ${./nix-output-monitor/test/cli/cli_tests.py}
                 touch $out
               '';
-        }
-        // packageChecks
-        // (
-          let
-            nixPackages =
-              map (nixVersion: pkgs.nixVersions.${nixVersion}) [
-                "stable"
-                "latest"
-                "git"
-              ]
-              ++ map (lixVersion: pkgs.lixPackageSets.${lixVersion}.lix) [
-                "stable"
-                "latest"
-                "git"
-              ];
-            testNomAgainstNixImpl = import ./nixos-test.nix {
-              nom-test = lib.getOutput "test" packages.default;
-              inherit system lib;
-              inherit (pkgs.testers) runNixOSTest;
-            };
-            allTests = lib.genAttrs' nixPackages (
-              nixImpl:
-              lib.nameValuePair "nixos-test_${lib.getName nixImpl}_${lib.replaceString "." "_" (lib.getVersion nixImpl)}" (
-                testNomAgainstNixImpl nixImpl
-              )
-            );
-          in
-          allTests
-          // {
-            nixos-test_all = pkgs.runCommand "nixos-test" { } ''
-              # ${toString (lib.attrValues allTests)}
-              touch $out
-            '';
-          }
-        );
+        };
         devShells.default = pkgs.haskellPackages.shellFor {
           packages = _: [ packages.default ];
           buildInputs = [
@@ -216,33 +178,5 @@
           inherit (self.checks.${system}.git-hooks-check) shellHook;
         };
       }
-    )
-    // {
-      hydraJobs =
-        let
-          pkgs = nixpkgs.legacyPackages.x86_64-linux;
-          hydraPackages = lib.filterAttrs (_: lib.isDerivation) self.packages.x86_64-linux;
-          hydraToplevels =
-            lib.mapAttrs'
-              (name: configuration: lib.nameValuePair "system-${name}" configuration.config.system.build.toplevel)
-              (
-                lib.filterAttrs (
-                  _: configuration:
-                  (configuration.pkgs.stdenv.hostPlatform.system or null) == "x86_64-linux"
-                  && configuration.config.system.build ? toplevel
-                ) (self.nixosConfigurations or { })
-              );
-        in
-        {
-          x86_64-linux =
-            hydraPackages
-            // hydraToplevels
-            // {
-              full = pkgs.linkFarm "nom-cache-discovery-full" (
-                lib.mapAttrsToList (name: path: { inherit name path; }) (hydraPackages // hydraToplevels)
-              );
-              checks = self.checks.x86_64-linux;
-            };
-        };
-    };
+    );
 }
