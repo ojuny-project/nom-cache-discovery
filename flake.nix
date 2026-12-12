@@ -167,7 +167,6 @@
           packages = _: [ packages.default ];
           buildInputs = [
             (lib.getBin pkgs.haskellPackages.fourmolu)
-            git-hooks.packages.${system}.default
             pkgs.haskell-language-server
             pkgs.hlint
             (lib.getBin pkgs.haskellPackages.weeder)
@@ -175,7 +174,6 @@
             pkgs.pv
           ];
           withHoogle = true;
-          inherit (self.checks.${system}.git-hooks-check) shellHook;
         };
       }
     );
