@@ -38,6 +38,11 @@
                   # Other tests call nix, which we can’t do from within a nix build, so we disable it with this variable.
                   export TESTS_FROM_FILE=true;
                 '';
+                checkPhase = ''
+                  runHook preCheck
+                  ./Setup test unit-tests
+                  runHook postCheck
+                '';
               };
           in
           lib.pipe { } [
