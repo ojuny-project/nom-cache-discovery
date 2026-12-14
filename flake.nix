@@ -25,7 +25,6 @@
             inherit (pkgs) haskellPackages haskell;
             inherit (pkgs.stdenv.hostPlatform) system;
             hlib = (_: haskell.lib.compose) system;
-            integration-test-builds = import ./nix-output-monitor/test/integration/all.nix;
             doCheck = system == "x86_64-linux";
             injectChecks =
               opts:
@@ -36,8 +35,6 @@
                   cp ./dist/build/integration-tests/integration-tests $test/integration-tests
                 '';
                 preCheck = ''
-                  # Make sure integration-tests runtime and buildtime paths are available
-                  # ${toString integration-test-builds}
                   # Other tests call nix, which we can’t do from within a nix build, so we disable it with this variable.
                   export TESTS_FROM_FILE=true;
                 '';

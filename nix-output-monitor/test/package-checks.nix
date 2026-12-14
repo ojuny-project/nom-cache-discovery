@@ -7,7 +7,6 @@ let
   captured = pkgs.haskellPackages.callPackage (src + "/nix-output-monitor") {
     mkDerivation = args: args;
   };
-  integrationBuilds = import ./integration/all.nix;
   addImport =
     file: importLine:
     ''
@@ -34,7 +33,6 @@ in
         doCheck = true;
         checkPhase = ''
           runHook preCheck
-          # ${toString integrationBuilds}
           ./Setup test cache-discovery-tests
           runHook postCheck
         '';
