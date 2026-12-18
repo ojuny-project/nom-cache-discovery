@@ -270,7 +270,11 @@ processJsonMessage = \case
       Just (MkActivityStatus{activity = JSON.Build drv host}) -> do
         drvId <- lookupDerivation drv
         derivationToAnyOutPath drvId >>= \case
-          Nothing -> withChange $ finishBuildByDrvId host drvId -- Derivation has no "out" output.
+          Nothing -> do
+            cached <- (.cached) <$> getDerivationInfos drvId
+            if cached
+              then withChange $ finishBuildByDrvId host drvId -- Derivation has no "out" output.
+              else noChange
           Just path -> subscribeStorePath path (host, drvId) >> noChange
       _ -> pure (isJust interesting_activity)
   Plain msg -> tell [Right msg] >> noChange

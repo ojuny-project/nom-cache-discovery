@@ -89,6 +89,18 @@ unknownSource = Host Nothing Nothing "nix-cache-discovery"
 baseState :: IO NOMState
 baseState = initialStateFromBuildPlatform (Just "x86_64-linux")
 
+cachedDerivationState :: [(Text, Text)] -> NOMState -> NOMState
+cachedDerivationState derivations state = foldl' add state derivations
+ where
+  add current (hash, name) =
+    let derivation = Derivation (StorePath hash name)
+        drvId = CMap.nextKey current.derivationInfos
+        info = MkDerivationInfo derivation mempty mempty mempty Unknown mempty True mempty Strict.Nothing Strict.Nothing
+    in current
+          { derivationInfos = CMap.insert drvId info current.derivationInfos
+          , derivationIds = Map.insert derivation drvId current.derivationIds
+          }
+
 addRunning :: Host WithContext -> Text -> NOMState -> NOMState
 addRunning host hashText state =
   let pathId = CMap.nextKey state.storePathInfos
@@ -1137,12 +1149,32 @@ tests = do
         standardReplay <- readIntegrationReplay "standard"
         failReplay <- readIntegrationReplay "fail"
         standardInitial <- baseState
+        let seededStandardInitial =
+              cachedDerivationState
+                [
+                  ( "w5afkqmj662l56mcwmw5ijh1kfllxsap"
+                  , "build1"
+                  )
+                ,
+                  ( "nb5zj9zqm90jfly39s6v125zw8mvscqg"
+                  , "build2"
+                  )
+                ,
+                  ( "6l98vj7vfhdlvkxjprpbhixgla14nnil"
+                  , "build3"
+                  )
+                ,
+                  ( "x3009ywhj0gp826ysrghm5j4b7vx59lr"
+                  , "build4"
+                  )
+                ]
+                standardInitial
         standardState <-
           runJsonProcess
             Nothing
             maintainState
             pure
-            standardInitial
+            seededStandardInitial
             (Stream.fromList (ByteString8.lines standardReplay))
         assertBool "no planned builds remain" (CSet.null standardState.fullSummary.plannedBuilds)
         assertBool "no running builds remain" (CMap.null standardState.fullSummary.runningBuilds)
